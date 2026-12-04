@@ -101,9 +101,12 @@ def normalizeFrame(frame, target_height=TARGET_HEIGHT):
 # 3a. Grid building
 def buildGrid(points, cell_size=CELL_SIZE):
     grid = {}
-
+    # Group feature points by their spatial location.
     for x, y in points:
-        cell = (x // cell_size, y // cell_size)
+        cell_x = x // cell_size
+        cell_y = y // cell_size
+        cell = (cell_x, cell_y)
+
         grid.setdefault(cell, []).append((x, y))
 
     return grid
@@ -152,18 +155,17 @@ def normalizedPatches(img, points, radius=PATCH_RADIUS):
         if patch is None:
             continue
 
-        # Convert the patch to a floating-point array
-        a = patch.astype(float).flatten()
+        patch_vector = patch.astype(float).flatten()
 
-        # Remove the mean
-        a -= a.mean()
+        # Center the patch to reduce sensitivity to brightness changes.
+        patch_vector -= patch_vector.mean()
 
-        norm = np.linalg.norm(a)
-        if norm < 1e-10:
+        patch_norm = np.linalg.norm(patch_vector)
+        if patch_norm < 1e-10:
             continue
 
-        # Scale to unit length
-        patches[point] = a / norm
+        # Scale to unit length so the dot product gives the NCC score.
+        patches[point] = patch_vector / patch_norm
 
     return patches
 
@@ -210,6 +212,7 @@ def crossCheckMatches(forward, backward):
         matched_back[point2] = point1
 
     matches = []
+    # Both points must select each other as their best match.
     for point1, point2, score in forward:
         if matched_back.get(point2) == point1:
             matches.append((point1, point2, score))
@@ -224,9 +227,12 @@ def findForegroundPoints(matches, neighbor_radius=NEIGHBOR_RADIUS):
     if len(matches) < 2:
         return []
 
-    p1 = np.array([m[0] for m in matches], float)
-    p2 = np.array([m[1] for m in matches], float)
-    speed = np.linalg.norm(p2 - p1, axis=1)
+    source_points = np.array([m[0] for m in matches], float)
+    target_points = np.array([m[1] for m in matches], float)
+
+    # Measure movement in pixels per frame, regardless of direction.
+    displacements = target_points - source_points
+    speed = np.linalg.norm(displacements, axis=1)
 
     # K-means can't split if all speeds are the same
     if speed.min() == speed.max():
@@ -255,7 +261,7 @@ def findForegroundPoints(matches, neighbor_radius=NEIGHBOR_RADIUS):
     # REMOVE OUTLIERS
 
     # Connect every pair of fast points that are within the radius of each other
-    fast_pts = p2[foreground_mask]
+    fast_pts = target_points[foreground_mask]
     pairs = KDTree(fast_pts).query_pairs(r=neighbor_radius, output_type='ndarray')
     graph = coo_matrix((np.ones(len(pairs)), (pairs[:, 0], pairs[:, 1])), shape=(len(fast_pts),) * 2)
 
@@ -268,7 +274,7 @@ def findForegroundPoints(matches, neighbor_radius=NEIGHBOR_RADIUS):
     outlier_mask[np.flatnonzero(foreground_mask)[~biggest]] = True
     foreground_mask &= ~outlier_mask
 
-    return p2[foreground_mask]
+    return target_points[foreground_mask]
 
 
 # Part 5: Masking
