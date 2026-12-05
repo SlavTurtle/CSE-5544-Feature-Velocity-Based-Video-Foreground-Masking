@@ -5,10 +5,10 @@ The pipeline:
   2. FAST feature extraction
   3. Between-frame feature matching (two-way grid-based NCC)
   4. K-means on match speed (faster cluster = foreground) and outlier removal
-  5. Masking (circles that go through)
+  5. Masking (circles)
 
 Returns the original video with every pixel outside the foreground
-mask made white.
+mask made white or darkened.
 
 Use like this:
     python foreground_masking.py Input/horse.mp4
@@ -31,8 +31,8 @@ from skimage import draw, morphology
 from skimage.color import rgb2gray
 from skimage.transform import resize
 
-# Constants (can also be set from the command line)
-FRAME_RANGE = (0, None) # None = until the end of the video
+# Constants
+FRAME_RANGE = (0, None) # None means until the end of the video
 TARGET_FPS = 5
 TARGET_HEIGHT = 240 # 240p
 FEATURE_THRESHOLD = 0.05
@@ -51,7 +51,7 @@ DARKEN_BACKGROUND = True # False = make the background white instead
 # Radius of 3, clockwise
 circle = [(0, -3), (1, -3), (2, -2), (3, -1), (3, 0), (3, 1), (2, 2), (1, 3), (0, 3), (-1, 3), (-2, 2), (-3, 1), (-3, 0), (-3, -1), (-2, -2), (-1, -3)]
 
-# Optimized vectorized FAST feature extraction (instead of a loop)
+# Optimized vectorized FAST feature extraction
 def FAST(img, T=FEATURE_THRESHOLD, n=FAST_N):
     h, w = img.shape
     center = img[3:h-3, 3:w-3]
@@ -101,7 +101,7 @@ def normalizeFrame(frame, target_height=TARGET_HEIGHT):
 # 3a. Grid building
 def buildGrid(points, cell_size=CELL_SIZE):
     grid = {}
-    # Group feature points by their spatial location.
+    # Group feature points by their location.
     for x, y in points:
         cell_x = x // cell_size
         cell_y = y // cell_size
@@ -164,7 +164,7 @@ def normalizedPatches(img, points, radius=PATCH_RADIUS):
         if patch_norm < 1e-10:
             continue
 
-        # Scale to unit length so the dot product gives the NCC score.
+        # Scale to unit so the dot product gives the NCC score.
         patches[point] = patch_vector / patch_norm
 
     return patches
@@ -191,7 +191,7 @@ def gridNCCMatching(patches1, patches2,
 
         for point1 in points1:
 
-            # NCC with every candidate (just a dot product since the patches are normalized)
+            # NCC with every candidate
             scores = candidate_patches @ patches1[point1]
 
             # Keep the candidate with the highest NCC score
@@ -222,7 +222,7 @@ def crossCheckMatches(forward, backward):
 
 # Part 4: Grouping
 
-# K-means on the match speeds, returns the fast (foreground) points in the second frame
+# K-means on the match speeds, returns the fast (foreground) points
 def findForegroundPoints(matches, neighbor_radius=NEIGHBOR_RADIUS):
     if len(matches) < 2:
         return []
@@ -230,20 +230,16 @@ def findForegroundPoints(matches, neighbor_radius=NEIGHBOR_RADIUS):
     source_points = np.array([m[0] for m in matches], float)
     target_points = np.array([m[1] for m in matches], float)
 
-    # Measure movement in pixels per frame, regardless of direction.
+    # Movement in pixels per frame
     displacements = target_points - source_points
     speed = np.linalg.norm(displacements, axis=1)
 
-    # K-means can't split if all speeds are the same
-    if speed.min() == speed.max():
-        return []
-
-    # Trying to find the best k-means split
+    # k-means split
     centers1, labels1 = kmeans2(speed, 2, minit='++', rng=0)
     centers2, labels2 = kmeans2(speed, 2, minit='++', rng=1)
     centers3, labels3 = kmeans2(speed, 2, minit='++', rng=2)
 
-    # SSE = how far the speeds are from their cluster centers (lower is better)
+    # SSE
     sse1 = np.sum((speed - centers1[labels1]) ** 2)
     sse2 = np.sum((speed - centers2[labels2]) ** 2)
     sse3 = np.sum((speed - centers3[labels3]) ** 2)
@@ -307,7 +303,6 @@ def maskVideo(input_path, output_path, frame_range=FRAME_RANGE,
 
     frames = islice(sampleFrames(input_path, target_fps), *frame_range)
 
-    # Make the output folder if needed
     folder = os.path.dirname(output_path)
     if folder:
         os.makedirs(folder, exist_ok=True)
@@ -331,7 +326,7 @@ def maskVideo(input_path, output_path, frame_range=FRAME_RANGE,
             foreground_points = findForegroundPoints(matches, neighbor_radius)
             mask = pointsMask(foreground_points, frame.shape, original.shape[:2], mask_radius)
 
-            # Darken everything outside the mask (or make it white)
+            # Darken everything outside the mask
             if darken_background:
                 background = (original * 0.3).astype(np.uint8)
             else:
@@ -341,7 +336,7 @@ def maskVideo(input_path, output_path, frame_range=FRAME_RANGE,
             print(f"Frame {k}: {len(matches)} matches, {len(foreground_points)} foreground points, "
                   f"{time.perf_counter() - start:.0f}s elapsed")
 
-        # Reuse this frame's patches for the next pair
+        # Reuse this frame's patches for the next pair (optimization :> )
         prev_patches = patches
 
     writer.close()
